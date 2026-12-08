@@ -58,14 +58,14 @@ function result = xrd_matlab_draw(spec, force)
         end
     end
 
-    % 样品层在上层；方框轴、Y 无刻度/数字，X 主刻度 10、次刻度 5。
+    % 样品层在上层，必须透明才能透出底层卡片棒；方框轴刻度朝内。
     ax = axes(fig, 'Units', 'normalized', 'Position', ax_pos, ...
-        'HandleVisibility', 'on');
+        'Color', 'none', 'HandleVisibility', 'on');
     hold(ax, 'on');
     box(ax, 'on');
     set(ax, 'FontName', font_name, 'FontSize', font_size, ...
         'TickLabelInterpreter', 'tex', 'YDir', 'normal', 'YTick', [], ...
-        'XMinorTick', 'off', 'LineWidth', 0.5);
+        'XMinorTick', 'off', 'TickDir', 'in', 'LineWidth', 1);
     xlim(ax, spec.xlim);
     ylim(ax, spec.ylim);
     major = ceil(spec.xlim(1) / 10) * 10:10:floor(spec.xlim(2) / 10) * 10;
@@ -76,7 +76,7 @@ function result = xrd_matlab_draw(spec, force)
     minor = ceil(spec.xlim(1) / 5) * 5:5:floor(spec.xlim(2) / 5) * 5;
     minor = setdiff(minor, major);
     for k = 1:numel(minor)
-        line(ax, [minor(k) minor(k)], [-0.012 0], 'Color', [0 0 0], ...
+        line(ax, [minor(k) minor(k)], [0 0.012], 'Color', [0 0 0], ...
             'LineWidth', 0.5, 'Clipping', 'off', 'Tag', 'xrd_minor_tick');
     end
     xlabel(ax, '2\theta (degree)', 'FontName', font_name, ...

@@ -105,7 +105,9 @@ parent frame, so a 100% card stick is 10% of the frame height.
 Origin uses a linked child layer. MATLAB uses two overlaid axes with `linkaxes`
 on X only, preserving independent Y and interactive pan/zoom. Its renderer checks
 text overlap by differential PNG rendering, exports a temporary image, restores
-the exact fixed-page canvas, then writes the final TIF and editable FIG.
+the exact fixed-page canvas, then writes the final TIF and editable FIG. A
+pixel-level guard also verifies card stick colours, counts, X positions and
+strongest-stick height so an obscured card layer cannot pass silently.
 
 ## Card sources
 
