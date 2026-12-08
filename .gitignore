@@ -2,6 +2,9 @@ __pycache__/
 *.pyc
 *.opju
 *.tif
+*.fig
+xrd_run_*.m
+xrd_cards.local.json
 *.oggu
 _snapshot.json
 snapshot*.png

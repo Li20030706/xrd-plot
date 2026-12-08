@@ -4,7 +4,8 @@
 用法：
     python xrd_peaks.py <数据文件...> [--min-rel 1.0] [--json out.json]
 
-支持 Rigaku SmartLab 导出的 .txt（`;RAW4.00` 头 + `[Data]` 段）和任意两列文本。
+支持 Rigaku SmartLab 与 Bruker RAW 文本（`;RAW4.00` 头 + `[Data]` 段，
+表头可为 `Angle, PSD,`）和任意两列文本；逗号/空白分隔、乱序数据均可读。
 
 寻峰口径（固定，别乱改）：
 1. rolling-ball 背景：1.6° 窗口的最小值滤波再最大值滤波，SG 平滑
