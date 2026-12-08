@@ -16,22 +16,24 @@
 JADE 导出的 txt 里 2θ / d / I(f) / hkl 都是卡片原值，直接解析最稳。
 
 JADE 导出格式（每张卡一个 txt）：
-    PDF#05-0667: QM=Common(+); d=Diffractometer; I=(Unknown)
-    Cuprite, syn
-    Cu2+1O
+    PDF#00-0000: QM=Common(+); d=Diffractometer; I=(Unknown)
+    Synthetic example, syn
+    X
     Radiation=CuKa1  Lambda=1.5406
     ...
-    Cubic,  Pn-3m(224)  Z=2
-    CELL: 4.2696 x 4.2696 x 4.2696 <90.0 x 90.0 x 90.0>
+    Cubic,  P-1(1)  Z=1
+    CELL: 5.0000 x 5.0000 x 5.0000 <90.0 x 90.0 x 90.0>
     ...
     2-Theta    d(A)   I(f)  ( h k l)   Theta  1/(2d)   2pi/d  n^2
-     29.554  3.0200    9.0  ( 1 1 0)  14.777  0.1656  2.0805    2
+     30.000  3.0000  100.0  ( 1 1 1)  15.000  0.1667  2.0944    1
 """
 import argparse
 import json
 import os
 import re
 import sys
+
+import xrd_core as core
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -146,15 +148,13 @@ def compute_pattern(cif_path, wavelength="CuKa1", two_theta=(10.0, 90.0)):
     return peaks, s
 
 
-def load_db():
-    with open(CARDS_JSON, encoding="utf-8") as f:
-        return json.load(f)
+def load_db(path=None):
+    """与绘图 CLI 共用卡片库解析，避免环境变量口径分叉。"""
+    return core.load_card_db(path)
 
 
-def save_db(db):
-    with open(CARDS_JSON, "w", encoding="utf-8") as f:
-        json.dump(db, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+def save_db(db, path=None):
+    return core.save_card_db(db, path)
 
 
 def main(argv=None):
@@ -165,9 +165,12 @@ def main(argv=None):
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--search", default=None, help="在 COD 里按名字搜结构")
     ap.add_argument("--from-cod", dest="from_cod", default=None, metavar="COD_ID")
+    ap.add_argument("--cards-json", default=None,
+                    help="本地卡片库路径（也可用 XRD_CARDS_JSON）")
     a = ap.parse_args(argv)
 
-    db = load_db()
+    db_path = core.cards_json_path(a.cards_json)
+    db = load_db(db_path)
     if a.list:
         for k, v in db.items():
             if k.startswith("_"):
@@ -209,9 +212,10 @@ def main(argv=None):
         if old.get("label"):
             card["label"] = old["label"]
         db[key] = card
-        save_db(db)
+        written = save_db(db, db_path)
         print("已导入 COD#%s -> 键名 %s（计算谱，只能用来比对，不要当卡片引用）"
               % (a.from_cod, key))
+        print("卡片库:", written)
         print("%-4s %8s %8s %6s" % ("#", "2θ(°)", "I", "hkl"))
         for i, (t2, inten, hkl) in enumerate(card["peaks"], 1):
             print("%-4d %8.3f %8.1f %6s" % (i, t2, inten, hkl))
@@ -231,13 +235,13 @@ def main(argv=None):
     elif re.search(r"2O$", key):
         card["label"] = key.replace("2O", r"\-2O")
     db[key] = card
-    save_db(db)
+    written = save_db(db, db_path)
 
     print("已导入 %s -> 键名 %s" % (card["card"], key))
     print("%-4s %8s %8s %6s" % ("#", "2θ(°)", "I(f)", "hkl"))
     for i, (t2, inten, hkl) in enumerate(card["peaks"], 1):
         print("%-4d %8.3f %8.1f %6s" % (i, t2, inten, hkl))
-    print("卡片库:", CARDS_JSON)
+    print("卡片库:", written)
     return 0
 
 

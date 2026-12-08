@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -55,9 +56,30 @@ class CoreTests(unittest.TestCase):
     def test_spec_without_cards_has_no_phase_labels(self):
         spec = core.make_spec(self.path, xlim=(19.9, 20.2), stem="sample")
         self.assertEqual(spec["cards"], [])
-        self.assertEqual(spec["peak_labels"], [])
+        self.assertTrue(all(label["text"].endswith("°") for label in spec["peak_labels"]))
         self.assertEqual(spec["style"]["page_in"], [8.43, 7.40])
         json.dumps(spec, ensure_ascii=False)
+
+    def test_peak_labels_skip_direct_beam_and_name_no_phase(self):
+        rows = [[5., 28.], [6., 100.], [7., 28.], [20., 28.], [25., 80.], [30., 28.]]
+        labels = core.peak_label_specs(rows, [], n=3)
+        self.assertEqual([item["text"] for item in labels], ["25.00°"])
+        self.assertEqual(labels[0]["color"], core.SAMPLE_COLOR)
+
+    def test_peak_label_matches_synthetic_card(self):
+        rows = [[20., 28.], [25., 80.], [30., 28.]]
+        cards = [{"formula": "X", "peaks": [[25., 100., "111"]]}]
+        labels = core.peak_label_specs(rows, cards, n=1)
+        self.assertEqual(labels[0]["text"], "X (111)")
+
+    def test_card_database_path_priority(self):
+        local = os.path.join(self.tmp.name, "cards.json")
+        with open(local, "w", encoding="utf-8") as f:
+            json.dump({"Synthetic": {"formula": "X", "peaks": []}}, f)
+        with patch.dict(os.environ, {"XRD_CARDS_JSON": local}):
+            self.assertEqual(core.cards_json_path(), local)
+            self.assertEqual(core.load_card("Synthetic")["formula"], "X")
+            self.assertEqual(core.cards_json_path(core.CARDS_JSON), core.CARDS_JSON)
 
     def test_output_guard(self):
         target = os.path.join(self.tmp.name, "sample.tif")

@@ -28,8 +28,10 @@ def main(argv=None):
     ap.add_argument("data")
     ap.add_argument("--backend", choices=("origin", "matlab"), default="origin",
                     help="渲染后端（默认 origin，保持原路线）")
-    ap.add_argument("--cards", nargs="+", default=[], metavar="NAME",
-                    help="卡片库键名；默认不挂卡片，也不写 Phase 说明")
+    ap.add_argument("--cards", nargs="*", default=[], metavar="NAME",
+                    help="卡片库键名；可显式空写 --cards，默认不挂卡片")
+    ap.add_argument("--cards-json", default=None,
+                    help="本地卡片库路径；也可设置 XRD_CARDS_JSON")
     ap.add_argument("--x", nargs=2, type=float, default=None,
                     help="X 范围；不给就用数据实测范围")
     ap.add_argument("--name", default=None)
@@ -57,7 +59,8 @@ def main(argv=None):
                                       "实测范围" if a.x is None else "用户指定"))
     if a.smooth >= 5:
         print("平滑: SG 窗口 %d 点" % (a.smooth | 1))
-    cards = [load_card(c) for c in a.cards]
+    print("卡片库:", core.cards_json_path(a.cards_json))
+    cards = [load_card(c, a.cards_json) for c in a.cards]
     for c in cards:
         if c.get("source") != "jade":
             print("!! 卡片 %s (%s) 未核对 JADE 导出" % (c["formula"], c["card"]))
@@ -83,4 +86,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (FileExistsError, ValueError, RuntimeError) as err:
+        print("错误:", err)
+        raise SystemExit(1)

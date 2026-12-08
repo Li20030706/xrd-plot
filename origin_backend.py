@@ -44,15 +44,36 @@ def add_card_labels(op, spec):
     """Phase 说明右对齐，放在右侧曲线与棒图之间的空白带。"""
     if not spec["cards"]:
         return
-    l, _t, w, h = layer_rect(op, 0)
+    l, t, w, h = layer_rect(op, 0)
     y1 = spec["ylim"][1]
-    top1 = h - spec["card_label_y"] / y1 * h
+    top1 = t + (y1 - spec["card_label_y"]) / y1 * h
     for k, card in enumerate(spec["cards"]):
         obj = add_text(op, "cardlab%d" % (k + 1), "%s %s" % (card["label"], card["card"]),
                        size=core.CARD_FONT_SIZE, color=_rgb(core.CARD_COLORS[k]))
         if obj is not None:
             obj.Left = int(l + w - core.LEGEND_PAD_R - obj.Width)
             obj.Top = int(top1 + k * (obj.Height + 2))
+
+
+def place_legend(op, pad_r=core.LEGEND_PAD_R, pad_t=core.LEGEND_PAD_T):
+    """按真实渲染框把图例放到右上，沿用原版三次迭代校正。"""
+    lgn = op._find_object("Legend")
+    if lgn is None:
+        return False
+    l, t, w, _h = layer_rect(op, 0)
+    for _ in range(3):
+        lgn.Left = int(l + w - pad_r - lgn.Width)
+        lgn.Top = int(t + pad_t)
+        tb = op._true_bbox("Legend")
+        if tb is None:
+            return True
+        dx = (l + w - pad_r) - tb[2]
+        dy = (t + pad_t) - tb[1]
+        if abs(dx) <= 2 and abs(dy) <= 2:
+            return True
+        lgn.Left = int(lgn.Left + dx)
+        lgn.Top = int(lgn.Top + dy)
+    return True
 
 
 def add_peak_labels(op, spec):
@@ -63,7 +84,7 @@ def add_peak_labels(op, spec):
     x0, x1 = spec["xlim"]
     y0, y1 = spec["ylim"]
     for i, label in enumerate(spec["peak_labels"], 1):
-        color = _rgb(core.CARD_COLORS[label["card"]])
+        color = _rgb(label.get("color", core.SAMPLE_COLOR))
         obj = add_text(op, "pk%d" % i, label["text"], color=color)
         if obj is not None:
             obj.Left = int(l + (label["x"] - x0) / (x1 - x0) * w - obj.Width / 2.0)
@@ -183,13 +204,7 @@ def render(spec, outdir, force=False):
              core.LAYER[2] / 100 * core.PAGE_W * 600,
              core.LAYER[3] / 100 * core.PAGE_H * 600, core.PAGE_W * 600, core.PAGE_H * 600)
     op.app.ActivePage.Layers(0).Activate()
-    op.place_legend("tr", core.LEGEND_PAD_R)
-    # 原版按图例框校正；place_legend 内部使用顶/右内边距。
-    lgn = op._find_object("Legend")
-    if lgn is not None:
-        l, t, w, _h = layer_rect(op, 0)
-        lgn.Left = int(l + w - core.LEGEND_PAD_R - lgn.Width)
-        lgn.Top = int(t + core.LEGEND_PAD_T)
+    place_legend(op)
     place_ytitle_gap(op)
 
     if not spec["no_labels"]:

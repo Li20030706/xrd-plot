@@ -6,6 +6,7 @@
 """
 import json
 import os
+import re
 
 import numpy as np
 
@@ -34,10 +35,27 @@ FONT_SIZE = 22
 CARD_FONT_SIZE = 20
 
 
-def load_card(name):
+def cards_json_path(path=None):
+    """卡片库优先级：显式参数 > XRD_CARDS_JSON > 仓库内的 Demo 库。"""
+    return os.path.abspath(path or os.environ.get("XRD_CARDS_JSON") or CARDS_JSON)
+
+
+def load_card_db(path=None):
+    with open(cards_json_path(path), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_card_db(db, path=None):
+    target = cards_json_path(path)
+    with open(target, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return target
+
+
+def load_card(name, path=None):
     """从本地卡片库读一张卡；不访问网络，也不生成真实卡片。"""
-    with open(CARDS_JSON, encoding="utf-8") as f:
-        db = json.load(f)
+    db = load_card_db(path)
     if name not in db:
         raise ValueError("卡片库里没有 %s，可选: %s"
                          % (name, ", ".join(k for k in db if not k.startswith("_"))))
@@ -99,15 +117,27 @@ def match_card(two_theta, cards, tol=0.6):
 
 
 def peak_label_specs(rows, cards, n=3, tol=0.6):
-    """计算最强的 n 个可标注峰；无匹配卡片时自然为空。"""
+    """计算峰标注：有卡时标 hkl；无卡时只标数值峰位。
+
+    5–11° 的尖峰按直束/样品架伪峰处理，跳过且不赋予物相名称。
+    """
     specs = []
-    for x, y in find_top_peaks(rows, n + 3):
+    if n <= 0:
+        return specs
+    for x, y in find_top_peaks(rows, max(n + 3, 64)):
+        if x < 11.0:
+            continue
         match = match_card(x, cards, tol)
         if match is not None:
             label, hkl, k = match
-            specs.append({"x": x, "y": y, "text": "%s (%s)" % (label, hkl), "card": k})
-            if len(specs) >= n:
-                break
+            text, color = "%s (%s)" % (label, hkl), CARD_COLORS[k]
+        elif not cards:
+            text, color, k = "%.2f°" % x, SAMPLE_COLOR, -1
+        else:
+            continue
+        specs.append({"x": x, "y": y, "text": text, "card": k, "color": color})
+        if len(specs) >= n:
+            break
     return specs
 
 
@@ -136,6 +166,8 @@ def make_spec(data, cards=None, xlim=None, stem=None, smooth=0, card_y=CARD_Y_MA
         xlim = (round(float(x.min()), 1), round(float(x.max()), 1))
     xlim = (float(xlim[0]), float(xlim[1]))
     cards = cards or []
+    if len(cards) > len(CARD_COLORS):
+        raise ValueError("最多支持 %d 张卡片" % len(CARD_COLORS))
     s_rows, ylim = build_sample(x, y, xlim)
     c_rows = build_cards(cards, xlim, base=-0.02 * card_y)
     stem = stem or os.path.splitext(os.path.basename(data))[0]
@@ -170,16 +202,22 @@ def make_spec(data, cards=None, xlim=None, stem=None, smooth=0, card_y=CARD_Y_MA
     }
 
 
+def runner_name(spec):
+    """MATLAB 函数名不能以数字开头；输出文件与可复跑脚本共用该名字。"""
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", spec["stem"])
+    return "xrd_run_" + safe
+
+
 def output_paths(spec, outdir, backend):
     """返回后端会写入的文件；调用方在渲染前统一检查覆盖许可。"""
     stem = spec["stem"]
     if backend == "matlab":
-        exts = ("tif", "fig", "m")
-    elif backend == "origin":
-        exts = ("tif", "opju")
-    else:
-        raise ValueError("未知后端: " + backend)
-    return [os.path.join(outdir, stem + "." + ext) for ext in exts]
+        return [os.path.join(outdir, stem + ".tif"),
+                os.path.join(outdir, stem + ".fig"),
+                os.path.join(outdir, runner_name(spec) + ".m")]
+    if backend == "origin":
+        return [os.path.join(outdir, stem + ".tif"), os.path.join(outdir, stem + ".opju")]
+    raise ValueError("未知后端: " + backend)
 
 
 def ensure_output_allowed(paths, force=False):
