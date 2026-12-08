@@ -126,15 +126,25 @@ function result = xrd_matlab_draw(spec, force)
     if ~spec.no_labels
         right = 1 - style.legend_pad_r / 600 / ax_w_in;
         top_y = spec.card_label_y / spec.ylim(2);
-        step_y = (card_font_size / 72 + 2 / 600) / ax_h_in;
+        gap_y = 4 / style.dpi / ax_h_in;  % 300 dpi 下留 4 px，避免文字框相交
+        previous_top = top_y;
+        previous_height = 0;
         for k = 1:numel(spec.cards)
+            if k == 1
+                label_y = top_y;
+            else
+                label_y = previous_top - previous_height - gap_y;
+            end
             txt = text(ax, 'String', sprintf('%s %s', ...
                 tex_label(spec.cards(k).label), spec.cards(k).card), ...
                 'Units', 'normalized', ...
-                'Position', [right, top_y - (k - 1) * step_y, 0], ...
+                'Position', [right, label_y, 0], ...
                 'HorizontalAlignment', 'right', 'VerticalAlignment', 'top', ...
                 'FontName', font_name, 'FontSize', card_font_size, ...
                 'Color', card_colors(k, :), 'Tag', sprintf('card_label_%d', k));
+            drawnow;
+            previous_top = label_y;
+            previous_height = txt.Extent(4);
             text_handles(end + 1) = txt; %#ok<AGROW>
             text_names{end + 1} = sprintf('cardlab%d', k);
         end
@@ -156,21 +166,30 @@ function result = xrd_matlab_draw(spec, force)
 
     set(fig, 'PaperUnits', 'inches', 'PaperPosition', [0 0 page_w page_h], ...
         'PaperSize', [page_w page_h]);
-    % 先写临时 TIF；差分自检通过后再改成正式文件名，避免自检改动图形状态。
-    [~, temp_base] = fileparts(tempname);
-    temp_tif = ['.' temp_base '.tif'];
-    exportgraphics(fig, temp_tif, 'Resolution', style.dpi, ...
-        'ContentType', 'auto', 'BackgroundColor', 'white');
-    pad_to_page(temp_tif, ax_pos, page_w, page_h, style.dpi);
 
-    % 视觉自检：隐藏全部文字后重绘，检查原文字框内是否残留曲线/轴线墨迹。
+    % 视觉自检与导出同为 300 dpi；任何文字框内的曲线/棒/轴线像素都算违规。
     labels = [struct('type', 'text', 'handle', ytitle, 'name', 'ytitle'); ...
               struct('type', 'legend', 'handle', lgd, 'name', 'Legend')];
     for k = 1:numel(text_handles)
         labels(end + 1) = struct('type', 'text', 'handle', text_handles(k), ...
             'name', text_names{k}); %#ok<AGROW>
     end
-    self_check = check_labels(fig, labels, ax);
+    avoid_peak_overlaps(fig, labels, ax, [spec.peak_labels.x], ...
+        style.dpi, ax_w_in, ax_h_in);
+    self_check = check_labels(fig, labels, ax, style.dpi, true);
+    bad = self_check(~[self_check.clean]);
+    if ~isempty(bad)
+        error('XRD:LabelOverlap', '300 dpi 文字自检未通过: %s', ...
+            strjoin({bad.name}, ', '));
+    end
+    check_text_box_overlaps(text_handles, text_names, ax);
+
+    % 自检通过后才写正式 TIF，保证导出包含避让后的最终标注位置。
+    [~, temp_base] = fileparts(tempname);
+    temp_tif = ['.' temp_base '.tif'];
+    exportgraphics(fig, temp_tif, 'Resolution', style.dpi, ...
+        'ContentType', 'auto', 'BackgroundColor', 'white');
+    pad_to_page(temp_tif, ax_pos, page_w, page_h, style.dpi);
     if force
         movefile(temp_tif, tif_path, 'f');
     else
@@ -185,18 +204,22 @@ function result = xrd_matlab_draw(spec, force)
     result = struct('tif', tif_path, 'fig', fig_path, 'self_check', self_check);
 end
 
-function report = check_labels(fig, labels, ax)
-%CHECK_LABELS 差分渲染自检，逻辑对应 Origin 后端的 check_overlap。
-    probe = [tempname '.png'];
-    print(fig, probe, '-dpng', '-r150');
-    with_labels = imread(probe);
+function report = check_labels(fig, labels, ax, dpi, verbose)
+%CHECK_LABELS 在导出分辨率下隐藏文字重绘；文字框内任何深色像素都算违规。
+    if nargin < 5
+        verbose = true;
+    end
+    [~, probe_base] = fileparts(tempname);
+    probe = ['.' probe_base '.png'];
     visibility = cell(numel(labels), 1);
     for k = 1:numel(labels)
         visibility{k} = labels(k).handle.Visible;
         labels(k).handle.Visible = 'off';
     end
     try
-        print(fig, probe, '-dpng', '-r150');
+        exportgraphics(fig, probe, 'Resolution', dpi, ...
+            'ContentType', 'auto', 'BackgroundColor', 'white');
+        pad_to_page(probe, ax.Position, fig.Position(3), fig.Position(4), dpi, false);
         without_labels = imread(probe);
     catch err
         for k = 1:numel(labels)
@@ -209,40 +232,152 @@ function report = check_labels(fig, labels, ax)
         labels(k).handle.Visible = visibility{k};
     end
     delete(probe);
+    drawnow;
 
     [h, w, ~] = size(without_labels);
-    gray = rgb2gray(without_labels);
-    report = struct('name', {}, 'dark_pixels', {}, 'clean', {});
+    report = struct('name', {}, 'dark_pixels', {}, 'clean', {}, 'in_bounds', {});
     for k = 1:numel(labels)
-        if strcmp(labels(k).type, 'legend')
-            p = labels(k).handle.Position;
-            extent = [ax.Position(1) + p(1) * ax.Position(3), ...
-                      ax.Position(2) + p(2) * ax.Position(4), ...
-                      p(3) * ax.Position(3), p(4) * ax.Position(4)];
-        else
-            e = labels(k).handle.Extent;
-            extent = [ax.Position(1) + e(1) * ax.Position(3), ...
-                      ax.Position(2) + e(2) * ax.Position(4), ...
-                      e(3) * ax.Position(3), e(4) * ax.Position(4)];
-        end
+        extent = label_extent(labels(k), ax);
+        in_bounds = extent(1) >= 0 && extent(2) >= 0 && ...
+            extent(1) + extent(3) <= 1 + 1e-6 && ...
+            extent(2) + extent(4) <= 1 + 1e-6;
         x0 = max(1, floor(extent(1) * w) + 1);
         x1 = min(w, ceil((extent(1) + extent(3)) * w));
         y0 = max(1, h - ceil((extent(2) + extent(4)) * h));
         y1 = min(h, h - floor(extent(2) * h));
         count = 0;
         if x1 >= x0 && y1 >= y0
-            count = sum(sum(gray(y0:y1, x0:x1) < 240 / 255));
+            count = xrd_count_dark_pixels(without_labels, [x0 y0 x1 y1]);
         end
-        clean = count < 6;
+        clean = in_bounds && count == 0;
         report(end + 1) = struct('name', labels(k).name, ...
-            'dark_pixels', count, 'clean', clean); %#ok<AGROW>
-        fprintf('自检 %-10s 深色像素 %5d  %s\n', labels(k).name, count, ...
-            merge_string(clean, '干净', '压线！'));
+            'dark_pixels', count, 'clean', clean, 'in_bounds', in_bounds); %#ok<AGROW>
+        if verbose
+            if ~in_bounds
+                verdict = '越界！';
+            else
+                verdict = merge_string(clean, '干净', '压线！');
+            end
+            fprintf('自检 %-10s 深色像素 %5d  %s\n', labels(k).name, count, verdict);
+        end
     end
 end
 
-function pad_to_page(path, ax_pos, page_w, page_h, dpi)
+function extent = label_extent(label, ax)
+    if strcmp(label.type, 'legend')
+        p = label.handle.Position;
+        extent = [ax.Position(1) + p(1) * ax.Position(3), ...
+                  ax.Position(2) + p(2) * ax.Position(4), ...
+                  p(3) * ax.Position(3), p(4) * ax.Position(4)];
+    else
+        e = label.handle.Extent;
+        extent = [ax.Position(1) + e(1) * ax.Position(3), ...
+                  ax.Position(2) + e(2) * ax.Position(4), ...
+                  e(3) * ax.Position(3), e(4) * ax.Position(4)];
+    end
+end
+
+function avoid_peak_overlaps(fig, labels, ax, peak_positions, dpi, ax_w_in, ax_h_in)
+%AVOID_PEAK_OVERLAPS 用保守字宽避开邻近强峰，再按 300 dpi 像素复验。
+    px_per_degree = ax_w_in * dpi / diff(ax.XLim);
+    shifts = [0 -80 80 -140 140 -200 200];
+    raises = [0 40 80 120];
+    for k = 1:numel(labels)
+        if ~startsWith(labels(k).name, 'pk')
+            continue
+        end
+        handle = labels(k).handle;
+        original = handle.Position;
+        label_index = sscanf(labels(k).name, 'pk%d');
+        own_position = peak_positions(label_index);
+        half_width = 0.55 * handle.FontSize / 72 * dpi * numel(handle.String) / 2;
+        lower = -inf;
+        upper = inf;
+        for j = 1:numel(peak_positions)
+            if j == label_index
+                continue
+            end
+            delta = (peak_positions(j) - own_position) * px_per_degree;
+            if delta > 0
+                upper = min(upper, delta - half_width - 60);
+            else
+                lower = max(lower, delta + half_width + 60);
+            end
+        end
+        shift_used = 0;
+        if lower > 0
+            shift_used = ceil(lower);
+        elseif upper < 0
+            shift_used = floor(upper);
+        end
+        handle.Position(1) = original(1) + shift_used / (dpi * ax_w_in);
+        drawnow;
+        single = check_labels(fig, labels(k), ax, dpi, false);
+        chosen = single.clean;
+        raise_used = 0;
+        for r = 1:numel(raises)
+            if chosen
+                break
+            end
+            for s = 1:numel(shifts)
+                if shifts(s) == 0 && raises(r) == 0
+                    continue
+                end
+                handle.Position = original + [shifts(s) / (dpi * ax_w_in), ...
+                                               raises(r) / (dpi * ax_h_in), 0];
+                drawnow;
+                single = check_labels(fig, labels(k), ax, dpi, false);
+                if single.clean
+                    shift_used = shifts(s);
+                    raise_used = raises(r);
+                    chosen = true;
+                    break
+                end
+            end
+        end
+        if ~chosen
+            handle.Position = original;
+            error('XRD:LabelOverlap', '无法为 %s 找到无压线的位置', labels(k).name);
+        end
+        if shift_used ~= 0 || raise_used ~= 0
+            fprintf('标注避让 %s: 水平 %d px, 上移 %d px\n', ...
+                labels(k).name, shift_used, raise_used);
+        end
+    end
+end
+
+
+function check_text_box_overlaps(text_handles, text_names, ax)
+%CHECK_TEXT_BOX_OVERLAPS Phase/峰标签的文字框不得相交。
+    extents = zeros(numel(text_handles), 4);
+    for k = 1:numel(text_handles)
+        e = text_handles(k).Extent;
+        extents(k, :) = [ax.Position(1) + e(1) * ax.Position(3), ...
+                         ax.Position(2) + e(2) * ax.Position(4), ...
+                         e(3) * ax.Position(3), e(4) * ax.Position(4)];
+    end
+    for i = 1:numel(text_handles)
+        for j = i + 1:numel(text_handles)
+            overlap_w = min(extents(i, 1) + extents(i, 3), ...
+                            extents(j, 1) + extents(j, 3)) - ...
+                        max(extents(i, 1), extents(j, 1));
+            overlap_h = min(extents(i, 2) + extents(i, 4), ...
+                            extents(j, 2) + extents(j, 4)) - ...
+                        max(extents(i, 2), extents(j, 2));
+            if overlap_w > 1e-6 && overlap_h > 1e-6
+                error('XRD:LabelBoxOverlap', '文字框相交: %s / %s', ...
+                    text_names{i}, text_names{j});
+            end
+        end
+    end
+    fprintf('文字框相交: 0\n');
+end
+
+function pad_to_page(path, ax_pos, page_w, page_h, dpi, verbose)
 %PAD_TO_PAGE exportgraphics 自动裁掉白边；按坐标框位置补回固定页面。
+    if nargin < 6
+        verbose = true;
+    end
     image = imread(path);
     [h, w, channels] = size(image);
     if channels == 1
@@ -264,9 +399,16 @@ function pad_to_page(path, ax_pos, page_w, page_h, dpi)
     end
     canvas = 255 * ones(target_h, target_w, 3, 'uint8');
     canvas(origin_y + 1:origin_y + h, origin_x + 1:origin_x + w, :) = image;
-    imwrite(canvas, path, 'tif', 'Resolution', dpi);
-    fprintf('画布补边: 左 %d, 上 %d, 右 %d, 下 %d px\n', origin_x, origin_y, ...
-        target_w - origin_x - w, target_h - origin_y - h);
+    [~, ~, ext] = fileparts(path);
+    if strcmpi(ext, '.png')
+        imwrite(canvas, path, 'png');
+    else
+        imwrite(canvas, path, 'tif', 'Resolution', dpi);
+    end
+    if verbose
+        fprintf('画布补边: 左 %d, 上 %d, 右 %d, 下 %d px\n', origin_x, origin_y, ...
+            target_w - origin_x - w, target_h - origin_y - h);
+    end
 end
 
 function close_restore(fig, old_pwd)

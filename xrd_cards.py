@@ -148,9 +148,9 @@ def compute_pattern(cif_path, wavelength="CuKa1", two_theta=(10.0, 90.0)):
     return peaks, s
 
 
-def load_db(path=None):
+def load_db(path=None, create=False):
     """与绘图 CLI 共用卡片库解析，避免环境变量口径分叉。"""
-    return core.load_card_db(path)
+    return core.load_card_db(path, create=create)
 
 
 def save_db(db, path=None):
@@ -170,7 +170,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     db_path = core.cards_json_path(a.cards_json)
-    db = load_db(db_path)
+    db = load_db(db_path, create=bool(a.imp or a.from_cod))
     if a.list:
         for k, v in db.items():
             if k.startswith("_"):
@@ -246,4 +246,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except FileNotFoundError as err:
+        print("错误:", err)
+        sys.exit(1)

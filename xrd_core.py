@@ -40,13 +40,25 @@ def cards_json_path(path=None):
     return os.path.abspath(path or os.environ.get("XRD_CARDS_JSON") or CARDS_JSON)
 
 
-def load_card_db(path=None):
-    with open(cards_json_path(path), encoding="utf-8") as f:
+def load_card_db(path=None, create=False):
+    """读本地卡片库；导入时可创建空库，普通读取给出可读错误。"""
+    target = cards_json_path(path)
+    if not os.path.exists(target):
+        if create:
+            save_card_db({}, target)
+            return {}
+        raise FileNotFoundError(
+            "卡片库不存在: %s\n请先用 --import 创建，或检查 --cards-json / XRD_CARDS_JSON"
+            % target)
+    with open(target, encoding="utf-8") as f:
         return json.load(f)
 
 
 def save_card_db(db, path=None):
     target = cards_json_path(path)
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     with open(target, "w", encoding="utf-8") as f:
         json.dump(db, f, ensure_ascii=False, indent=2)
         f.write("\n")

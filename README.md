@@ -35,6 +35,15 @@ pip install -r requirements.txt
 pip install -r requirements-origin.txt
 ```
 
+## Tests
+
+```bash
+python -m unittest discover -s tests -t . -v
+```
+
+The MATLAB pixel-counter regression is skipped when `matlab` is not on `PATH`.
+Set `MATLAB_BIN` to the MATLAB executable to run that negative test as well.
+
 ## Quick start
 
 ```bash
@@ -57,6 +66,10 @@ python xrd_plot.py measured.txt --backend matlab --cards --outdir figures
 # 5. original Origin route (Origin must be open)
 python xrd_plot.py measured.txt --backend origin --cards Demo
 ```
+
+The first `--import` creates the local database and any missing parent
+directories automatically. Read-only commands such as `--list` report a readable
+error when the selected database does not exist.
 
 Outputs use the input stem by default. MATLAB writes `<stem>.tif`, `<stem>.fig`
 and `xrd_run_<stem>.m`; the generated function embeds the complete plot spec and
