@@ -174,8 +174,13 @@ function result = xrd_matlab_draw(spec, force)
         labels(end + 1) = struct('type', 'text', 'handle', text_handles(k), ...
             'name', text_names{k}); %#ok<AGROW>
     end
-    avoid_peak_overlaps(fig, labels, ax, [spec.peak_labels.x], ...
-        style.dpi, ax_w_in, ax_h_in);
+    skipped = {};
+    if ~spec.no_labels
+        [labels, text_handles, text_names, skipped] = avoid_peak_overlaps( ...
+            fig, labels, ax, text_handles, text_names, ...
+            spec.peak_label_candidates, numel(spec.peak_labels), ...
+            style.dpi, ax_w_in, ax_h_in);
+    end
     self_check = check_labels(fig, labels, ax, style.dpi, true);
     bad = self_check(~[self_check.clean]);
     if ~isempty(bad)
@@ -202,6 +207,7 @@ function result = xrd_matlab_draw(spec, force)
     fprintf('图层: 2（样品 Y 0-%.0f；卡片 Y 0-%.0f；X 联动）\n', ...
         spec.ylim(2), spec.card_y);
     result = struct('tif', tif_path, 'fig', fig_path, 'self_check', self_check);
+    result.skipped_labels = skipped;
 end
 
 function report = check_labels(fig, labels, ax, dpi, verbose)
@@ -277,72 +283,185 @@ function extent = label_extent(label, ax)
     end
 end
 
-function avoid_peak_overlaps(fig, labels, ax, peak_positions, dpi, ax_w_in, ax_h_in)
-%AVOID_PEAK_OVERLAPS 用保守字宽避开邻近强峰，再按 300 dpi 像素复验。
-    px_per_degree = ax_w_in * dpi / diff(ax.XLim);
-    shifts = [0 -80 80 -140 140 -200 200];
-    raises = [0 40 80 120];
+function [labels, text_handles, text_names, skipped] = avoid_peak_overlaps( ...
+        fig, labels, ax, text_handles, text_names, candidates, target_count, ...
+        dpi, ax_w_in, ax_h_in)
+%AVOID_PEAK_OVERLAPS 候选池 + 贪心放置；放不下的峰跳过并继续更矮候选。
+%   初始前 N 个标签保持可见，若本调用被负向控制禁用，300 dpi 自检仍会报压线。
+    initial_handles = cell(numel(candidates), 1);
+    for k = numel(labels):-1:1
+        if startsWith(labels(k).name, 'pk')
+            index = sscanf(labels(k).name, 'pk%d');
+            initial_handles{index} = labels(k).handle;
+            labels(k) = [];
+        end
+    end
+    for k = 1:numel(initial_handles)
+        if ~isempty(initial_handles{k})
+            initial_handles{k}.Visible = 'off';
+            remove = text_handles == initial_handles{k};
+            text_handles(remove) = [];
+            text_names(remove) = [];
+        end
+    end
+
+    selected = 0;
+    skipped = {};
+    for k = 1:numel(candidates)
+        if selected >= target_count
+            break
+        end
+        label = candidates(k);
+        if k <= numel(initial_handles) && ~isempty(initial_handles{k})
+            handle = initial_handles{k};
+            handle.Visible = 'on';
+        else
+            handle = make_peak_text(ax, label, k, ax_h_in);
+            handle.Visible = 'on';
+        end
+        entry = struct('type', 'text', 'handle', handle, ...
+            'name', sprintf('pk%d', k));
+        [chosen, shift_used, raise_used] = try_place_peak_label( ...
+            fig, entry, labels, ax, [candidates.x], k, dpi, ax_w_in, ax_h_in);
+        if chosen
+            selected = selected + 1;
+            name = sprintf('pk%d', selected);
+            handle.Tag = sprintf('peak_label_%d', selected);
+            entry.name = name;
+            labels(end + 1) = entry; %#ok<AGROW>
+            text_handles(end + 1) = handle; %#ok<AGROW>
+            text_names{end + 1} = name; %#ok<AGROW>
+            if shift_used ~= 0 || raise_used ~= 0
+                fprintf('标注避让 %s: 水平 %d px, 上移 %d px\n', ...
+                    name, shift_used, raise_used);
+            end
+        else
+            delete(handle);
+            skipped{end + 1} = sprintf( ...
+                '标注跳过 峰簇 [%.2f,%.2f] (%s)：邻近峰过密', ...
+                label.cluster(1), label.cluster(2), tex_label(label.text)); %#ok<AGROW>
+            fprintf('%s\n', skipped{end});
+        end
+    end
+    for k = 1:numel(initial_handles)
+        if ~isempty(initial_handles{k}) && ishandle(initial_handles{k}) && ...
+                strcmp(initial_handles{k}.Visible, 'off')
+            delete(initial_handles{k});
+        end
+    end
+    if selected == 0
+        warning('XRD:NoPeakLabels', '没有峰标签可放置，按无标签正常出图');
+    end
+    fprintf('标注完成: 成功 %d, 跳过 %d\n', selected, numel(skipped));
+end
+
+function handle = make_peak_text(ax, label, index, ax_h_in)
+    handle = text(ax, 'String', tex_label(label.text), 'Units', 'normalized', ...
+        'Position', [(label.x - ax.XLim(1)) / diff(ax.XLim), ...
+                     (label.y + 30 / 600 / ax_h_in * ax.YLim(2)) / ax.YLim(2), 0], ...
+        'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', ...
+        'FontName', 'Arial', 'FontSize', 22, 'Color', rgb(label.color), ...
+        'Tag', sprintf('peak_label_%d', index), 'Visible', 'off');
+end
+
+function overlaps = label_boxes_intersect(entry, labels, ax)
+    a = label_extent(entry, ax);
+    overlaps = false;
     for k = 1:numel(labels)
-        if ~startsWith(labels(k).name, 'pk')
+        if labels(k).handle == entry.handle
             continue
         end
-        handle = labels(k).handle;
-        original = handle.Position;
-        label_index = sscanf(labels(k).name, 'pk%d');
-        own_position = peak_positions(label_index);
-        half_width = 0.55 * handle.FontSize / 72 * dpi * numel(handle.String) / 2;
-        lower = -inf;
-        upper = inf;
-        for j = 1:numel(peak_positions)
-            if j == label_index
+        b = label_extent(labels(k), ax);
+        overlap_w = min(a(1) + a(3), b(1) + b(3)) - max(a(1), b(1));
+        overlap_h = min(a(2) + a(4), b(2) + b(4)) - max(a(2), b(2));
+        if overlap_w > 1e-6 && overlap_h > 1e-6
+            overlaps = true;
+            return
+        end
+    end
+end
+
+function ok = label_in_bounds(entry, ax)
+    extent = label_extent(entry, ax);
+    ok = extent(1) >= 0 && extent(2) >= 0 && ...
+        extent(1) + extent(3) <= 1 + 1e-6 && ...
+        extent(2) + extent(4) <= 1 + 1e-6;
+end
+
+function [chosen, shift_used, raise_used] = try_place_peak_label( ...
+        fig, entry, labels, ax, peak_positions, label_index, dpi, ax_w_in, ax_h_in)
+%TRY_PLACE_PEAK_LABEL 有界水平/垂直搜索；失败返回 false，由调用方跳过。
+    handle = entry.handle;
+    original = handle.Position;
+    own_position = peak_positions(label_index);
+    px_per_degree = ax_w_in * dpi / diff(ax.XLim);
+    half_width = 0.55 * handle.FontSize / 72 * dpi * numel(handle.String) / 2;
+    lower = -inf;
+    upper = inf;
+    for j = 1:numel(peak_positions)
+        if j == label_index
+            continue
+        end
+        delta = (peak_positions(j) - own_position) * px_per_degree;
+        if delta > 0
+            upper = min(upper, delta - half_width - 60);
+        else
+            lower = max(lower, delta + half_width + 60);
+        end
+    end
+    shift_used = 0;
+    if lower > upper
+        shift_used = 0;  % 密集峰几何上放不下，交给有界搜索后跳过
+    elseif lower > 0
+        shift_used = ceil(lower);
+    elseif upper < 0
+        shift_used = floor(upper);
+    end
+    is_hkl = contains(handle.String, '(');
+    if lower > upper && ~is_hkl
+        shifts = 0;              % 数值密集峰只尝试有限抬高，避免无效长搜索
+        raises = [0 60 120];
+    elseif is_hkl
+        shifts = [0 -80 80 -140 140];
+        raises = [0 40 80 120];
+    else
+        shifts = [0 -80 80 -140 140];
+        raises = [0 40 80 120];
+    end
+    shift_used = max(-150, min(150, shift_used));
+    handle.Position(1) = original(1) + shift_used / (dpi * ax_w_in);
+    drawnow;
+    chosen = false;
+    if label_in_bounds(entry, ax)
+        single = check_labels(fig, entry, ax, dpi, false);
+        chosen = single.clean && ~label_boxes_intersect(entry, labels, ax);
+    end
+    raise_used = 0;
+    for r = 1:numel(raises)
+        if chosen
+            break
+        end
+        for s = 1:numel(shifts)
+            if shifts(s) == 0 && raises(r) == 0
                 continue
             end
-            delta = (peak_positions(j) - own_position) * px_per_degree;
-            if delta > 0
-                upper = min(upper, delta - half_width - 60);
-            else
-                lower = max(lower, delta + half_width + 60);
+            handle.Position = original + [shifts(s) / (dpi * ax_w_in), ...
+                                           raises(r) / (dpi * ax_h_in), 0];
+            drawnow;
+            if ~label_in_bounds(entry, ax)
+                continue
             end
-        end
-        shift_used = 0;
-        if lower > 0
-            shift_used = ceil(lower);
-        elseif upper < 0
-            shift_used = floor(upper);
-        end
-        handle.Position(1) = original(1) + shift_used / (dpi * ax_w_in);
-        drawnow;
-        single = check_labels(fig, labels(k), ax, dpi, false);
-        chosen = single.clean;
-        raise_used = 0;
-        for r = 1:numel(raises)
-            if chosen
+            single = check_labels(fig, entry, ax, dpi, false);
+            if single.clean && ~label_boxes_intersect(entry, labels, ax)
+                shift_used = shifts(s);
+                raise_used = raises(r);
+                chosen = true;
                 break
             end
-            for s = 1:numel(shifts)
-                if shifts(s) == 0 && raises(r) == 0
-                    continue
-                end
-                handle.Position = original + [shifts(s) / (dpi * ax_w_in), ...
-                                               raises(r) / (dpi * ax_h_in), 0];
-                drawnow;
-                single = check_labels(fig, labels(k), ax, dpi, false);
-                if single.clean
-                    shift_used = shifts(s);
-                    raise_used = raises(r);
-                    chosen = true;
-                    break
-                end
-            end
         end
-        if ~chosen
-            handle.Position = original;
-            error('XRD:LabelOverlap', '无法为 %s 找到无压线的位置', labels(k).name);
-        end
-        if shift_used ~= 0 || raise_used ~= 0
-            fprintf('标注避让 %s: 水平 %d px, 上移 %d px\n', ...
-                labels(k).name, shift_used, raise_used);
-        end
+    end
+    if ~chosen
+        handle.Position = original;
     end
 end
 
@@ -386,16 +505,17 @@ function pad_to_page(path, ax_pos, page_w, page_h, dpi, verbose)
     dark = rgb2gray(image) < 100;
     columns = find(sum(dark, 1) > 0.6 * h);
     rows = find(sum(dark, 2) > 0.6 * w);
-    if numel(columns) < 2 || numel(rows) < 2
-        error('XRD:FrameNotFound', '无法定位导出图的坐标框');
-    end
     target_w = round(page_w * dpi);
     target_h = round(page_h * dpi);
-    origin_x = round(ax_pos(1) * target_w) - columns(1) + 1;
-    origin_y = round((1 - ax_pos(2) - ax_pos(4)) * target_h) - rows(1) + 1;
+    origin_x = locate_canvas_origin(columns, ...
+        round(ax_pos(1) * target_w), ...
+        round((ax_pos(1) + ax_pos(3)) * target_w) + 3, w);
+    origin_y = locate_canvas_origin(rows, ...
+        round((1 - ax_pos(2) - ax_pos(4)) * target_h), ...
+        round((1 - ax_pos(2)) * target_h) + 3, h);
     if origin_x < 0 || origin_y < 0 || origin_x + w > target_w || origin_y + h > target_h
-        error('XRD:PageBounds', '导出内容超出固定页面: size=%dx%d origin=%d,%d frame=%d,%d,%d,%d', ...
-            w, h, origin_x, origin_y, columns(1), rows(1), columns(end), rows(end));
+        error('XRD:PageBounds', '导出内容超出固定页面: size=%dx%d origin=%d,%d', ...
+            w, h, origin_x, origin_y);
     end
     canvas = 255 * ones(target_h, target_w, 3, 'uint8');
     canvas(origin_y + 1:origin_y + h, origin_x + 1:origin_x + w, :) = image;
@@ -409,6 +529,34 @@ function pad_to_page(path, ax_pos, page_w, page_h, dpi, verbose)
         fprintf('画布补边: 左 %d, 上 %d, 右 %d, 下 %d px\n', origin_x, origin_y, ...
             target_w - origin_x - w, target_h - origin_y - h);
     end
+end
+
+function origin = locate_canvas_origin(indices, target_a, target_b, image_size)
+%LOCATE_CANVAS_ORIGIN 自动裁剪偶尔只保留一侧框线，用目标页面反解原点。
+    groups = index_groups(indices);
+    if isempty(groups)
+        error('XRD:FrameNotFound', '无法定位导出图的坐标框');
+    end
+    if size(groups, 1) >= 2
+        origin = target_a - groups(1, 1) + 1;
+        return
+    end
+    candidates = [target_a - groups(1, 1) + 1, target_b - groups(1, 2) + 1];
+    valid = candidates >= 0 & candidates + image_size <= max(target_a, target_b) + image_size;
+    if ~any(valid)
+        error('XRD:FrameNotFound', '无法根据单侧框线定位画布');
+    end
+    origin = min(candidates(valid));
+end
+
+function groups = index_groups(indices)
+    if isempty(indices)
+        groups = zeros(0, 2);
+        return
+    end
+    starts = [1 find(diff(indices) > 1) + 1];
+    ends = [find(diff(indices) > 1) numel(indices)];
+    groups = [indices(starts)' indices(ends)'];
 end
 
 function close_restore(fig, old_pwd)

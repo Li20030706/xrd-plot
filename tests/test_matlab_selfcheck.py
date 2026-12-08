@@ -16,6 +16,11 @@ def _matlab_literal(text):
 
 
 class MatlabSelfcheckTests(unittest.TestCase):
+    def test_renderer_clamps_horizontal_shift_to_150_pixels(self):
+        source = (Path(__file__).resolve().parents[1] / "xrd_matlab_draw.m").read_text(
+            encoding="utf-8")
+        self.assertIn("max(-150, min(150, shift_used))", source)
+
     def test_colored_curve_is_counted_and_white_box_is_clean(self):
         matlab_bin = os.environ.get("MATLAB_BIN") or shutil.which("matlab")
         if not matlab_bin:

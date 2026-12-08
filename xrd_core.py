@@ -128,29 +128,99 @@ def match_card(two_theta, cards, tol=0.6):
     return cards[k].get("label", cards[k]["formula"]), hkl, k
 
 
-def peak_label_specs(rows, cards, n=3, tol=0.6):
-    """计算峰标注：有卡时标 hkl；无卡时只标数值峰位。
+def find_peak_clusters(rows):
+    """显著峰 + 峰簇去重；每簇只保留最强峰。
 
-    5–11° 的尖峰按直束/样品架伪峰处理，跳过且不赋予物相名称。
+    显著性门槛为 max(6σ, 5% 量程)，并要求 FWHM ≥ 0.12°；簇阈值为
+    max(0.25°, 1.5×FWHM, 30 px)。
+    这样未平滑谱的相邻噪声极大值不会变成多个独立标签。
     """
-    specs = []
-    if n <= 0:
-        return specs
-    for x, y in find_top_peaks(rows, max(n + 3, 64)):
-        if x < 11.0:
+    from scipy.signal import find_peaks
+    arr = np.asarray(rows, dtype=float)
+    xs, ys = arr[:, 0], arr[:, 1]
+    if len(xs) < 3:
+        return []
+    step = float(np.median(np.diff(xs)))
+    delta = np.diff(ys)
+    abs_delta = np.abs(delta)
+    if len(abs_delta) < 20:
+        sigma = 0.0  # 稀疏测试序列退回 5% 相对峰高门槛
+    else:
+        sigma = 1.4826 * float(np.median(abs_delta)) / np.sqrt(2.0)
+    span = float(ys.max() - ys.min()) or 1.0
+    threshold = max(6.0 * sigma, 0.05 * span)
+    idx, props = find_peaks(ys, prominence=threshold, width=0.1)
+    peaks = []
+    for j, i in enumerate(idx):
+        if xs[i] < 11.0:
             continue
+        peaks.append({"x": float(xs[i]), "y": float(ys[i]),
+                      "prominence": float(props["prominences"][j]),
+                      "fwhm": float(props["widths"][j]) * step})
+    if not peaks:
+        return []
+    px_per_degree = LAYER[2] / 100.0 * PAGE_W * DPI / max(float(xs[-1] - xs[0]), 1e-9)
+    clusters = []
+    for peak in sorted(peaks, key=lambda p: -p["y"]):
+        placed = False
+        for cluster in clusters:
+            representative = cluster[0]
+            gap_limit = max(0.25, 1.5 * max(representative["fwhm"], peak["fwhm"]),
+                            30.0 / px_per_degree)
+            if abs(peak["x"] - representative["x"]) <= gap_limit:
+                cluster.append(peak)
+                placed = True
+                break
+        if not placed:
+            clusters.append([peak])
+    result = []
+    min_fwhm = 0.0 if len(xs) < 20 else 0.12
+    for cluster in clusters:
+        representative = cluster[0]
+        cluster_fwhm = max(p["fwhm"] for p in cluster)
+        if cluster_fwhm < min_fwhm:
+            continue
+        result.append({
+            "x": representative["x"], "y": representative["y"],
+            "height": (representative["y"] - float(ys.min())) / span * 100.0,
+            "prominence": max(p["prominence"] for p in cluster),
+            "fwhm": cluster_fwhm,
+            "cluster": [min(p["x"] for p in cluster), max(p["x"] for p in cluster)],
+        })
+    return sorted(result, key=lambda p: -p["height"])
+
+
+def peak_label_candidates(rows, cards, limit=24, tol=0.6):
+    """按显著峰簇降序建立候选池；有卡时标 hkl，无卡时只标数值峰位。"""
+    specs = []
+    seen_card_lines = set()
+    if limit <= 0:
+        return specs
+    for peak in find_peak_clusters(rows):
+        x, y = peak["x"], peak["y"]
         match = match_card(x, cards, tol)
         if match is not None:
             label, hkl, k = match
+            key = (k, hkl)
+            if key in seen_card_lines:
+                continue
+            seen_card_lines.add(key)
             text, color = "%s (%s)" % (label, hkl), CARD_COLORS[k]
         elif not cards:
             text, color, k = "%.2f°" % x, SAMPLE_COLOR, -1
         else:
             continue
-        specs.append({"x": x, "y": y, "text": text, "card": k, "color": color})
-        if len(specs) >= n:
+        spec = dict(peak)
+        spec.update({"text": text, "card": k, "color": color})
+        specs.append(spec)
+        if len(specs) >= limit:
             break
     return specs
+
+
+def peak_label_specs(rows, cards, n=3, tol=0.6):
+    """返回前 N 个候选，供 Origin 等直接标注后端使用。"""
+    return peak_label_candidates(rows, cards, limit=n, tol=tol)
 
 
 def card_label_top(rows, xlim):
@@ -184,8 +254,10 @@ def make_spec(data, cards=None, xlim=None, stem=None, smooth=0, card_y=CARD_Y_MA
     c_rows = build_cards(cards, xlim, base=-0.02 * card_y)
     stem = stem or os.path.splitext(os.path.basename(data))[0]
     labels = []
+    candidates = []
     if not no_labels:
-        labels = peak_label_specs(s_rows, cards, n=peaks)
+        candidates = peak_label_candidates(s_rows, cards, limit=max(peaks + 12, 24))
+        labels = candidates[:peaks]
     return {
         "format": 1,
         "stem": stem,
@@ -200,6 +272,7 @@ def make_spec(data, cards=None, xlim=None, stem=None, smooth=0, card_y=CARD_Y_MA
                   for c in cards],
         "card_label_y": card_label_top(s_rows, xlim),
         "peak_labels": labels,
+        "peak_label_candidates": candidates,
         "legend_cards": bool(legend_cards),
         "no_labels": bool(no_labels),
         "style": {

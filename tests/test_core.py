@@ -72,6 +72,37 @@ class CoreTests(unittest.TestCase):
         labels = core.peak_label_specs(rows, cards, n=1)
         self.assertEqual(labels[0]["text"], "X (111)")
 
+    def test_candidate_pool_extends_beyond_requested_labels(self):
+        rows = [[11., 28.], [12., 60.], [13., 28.], [20., 28.],
+                [25., 90.], [30., 28.], [35., 40.], [40., 28.]]
+        candidates = core.peak_label_candidates(rows, [], limit=4)
+        self.assertGreaterEqual(len(candidates), 3)
+        self.assertEqual(core.peak_label_specs(rows, [], n=1), candidates[:1])
+
+    def test_close_peaks_merge_into_one_cluster(self):
+        rows = [[20., 28.], [35., 28.], [36.40, 80.], [36.41, 60.],
+                [36.47, 79.], [36.48, 60.], [37., 28.], [40., 28.]]
+        clusters = core.find_peak_clusters(rows)
+        self.assertEqual(len(clusters), 1)
+        self.assertLessEqual(clusters[0]["cluster"][0], 36.40)
+        self.assertGreaterEqual(clusters[0]["cluster"][1], 36.47)
+
+    def test_low_prominence_noise_peak_is_not_a_candidate(self):
+        rows = [[20., 28.], [24., 28.], [25., 128.], [26., 28.],
+                [35., 28.], [36., 31.], [37., 28.], [40., 28.]]
+        clusters = core.find_peak_clusters(rows)
+        self.assertEqual(len(clusters), 1)
+        self.assertEqual(clusters[0]["x"], 25.0)
+
+    def test_candidate_pool_deduplicates_card_lines(self):
+        rows = [[20., 28.], [24.9, 70.], [25., 29.], [25.1, 60.],
+                [26., 28.], [30., 50.], [31., 28.]]
+        cards = [{"formula": "X", "peaks": [[25., 100., "111"],
+                                              [30., 80., "200"]]}]
+        candidates = core.peak_label_candidates(rows, cards, limit=3)
+        self.assertEqual([item["text"] for item in candidates],
+                         ["X (111)", "X (200)"])
+
     def test_card_database_path_priority(self):
         local = os.path.join(self.tmp.name, "cards.json")
         with open(local, "w", encoding="utf-8") as f:
