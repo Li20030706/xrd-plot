@@ -106,14 +106,34 @@ captions touching the curve, legend running past the right frame.
 | Sample Y | normalised 0–100 placed at 28–128, axis 0–140 |
 | Card Y | 0–1000, card intensity = I/I0 (max 100) → stick height = 10 % of frame |
 | Card layer links | `x.link=1` (follow parent X), `y.link=0` (independent Y) |
-| Frame | all four axes; no ticks on top/right; no Y ticks or numbers; X major 10, minor 5 |
+| Frame | complete 1 pt rectangle; no ticks on top/right; no Y ticks or numbers; bottom ticks point outward |
+| X ticks | fixed major 10° / minor 5° grids; about 31/15 px at 300 dpi; recomputed on XLim changes |
 | Axis titles | `2θ (degree)` / `Intensity (a.u.)`, Arial 22; Y title right edge 98 units from the axis |
-| Legend | top-right, Arial 22, no frame, sample name only; right pad 177, top pad 318, `legend.symbolwidth=300` |
+| Legend | anchored to axes frame, Arial 22, no frame; text right pad 177/600 in, top pad 318/600 in |
 | Sample line | `#8E9CFF`, 2.0 pt |
 | Card sticks | `#FDC1C1` / `#CEF297`, 3.0 pt, sitting on the X axis |
 | Card captions | right side of the blank band between curve and sticks, right-aligned, Arial **20**, phase colour |
-| Peak labels | hkl of the N strongest peaks, phase colour, 30 units above the peak |
-| Deliverables | 300 dpi `.tif` (2529×2220) + `.opju`, same stem as the input file |
+| Peak labels | hkl of the N strongest placed peaks, phase colour, 30 units above the peak |
+| Deliverables | 300 dpi `.tif` (2529×2220) + `.opju`, or editable `.fig` + rerun `.m` |
+
+## Peak label selection
+
+- Significance: `max(6σ, 5% of range)`; cluster FWHM must be at least 0.12°.
+- Cluster threshold: `max(0.25°, 1.5×FWHM, 30 px)`; keep only the strongest peak
+  in each cluster.
+- Try candidates by descending height. Horizontal placement is limited to
+  ±150 px and upward movement to 120 px. Skip and print any candidate that does
+  not fit; never fail the whole render for label crowding.
+- Peaks below 11° are artefacts. Without confirmed cards, use numerical peak
+  positions only.
+
+## Known limitations
+
+- `--smooth 0` can hide the weak 13.329° peak in the 20261023-1 measured pattern
+  because its FWHM is about 0.0334°, below the 0.12° gate.
+- The MATLAB `XLim` listener can leave out-of-range `MinorTickValues` in the
+  axes properties; the visible 5° grid remains correct.
+- `docs/demo.png` is the Origin reference and must not be regenerated.
 
 ## Pitfalls (all hit in practice)
 

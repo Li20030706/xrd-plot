@@ -13,6 +13,29 @@ import numpy as np
 from PIL import Image
 
 
+def measure_legend(path):
+    """从 300 dpi TIF 的右上区域量图例黑字与右边框/上边框的距离。"""
+    rgb = np.array(Image.open(path).convert("RGB"))
+    gray = np.array(Image.open(path).convert("L"))
+    dark = gray < 100
+    columns = np.where(dark.sum(0) > 0.6 * dark.shape[0])[0]
+    rows = np.where(dark.sum(1) > 0.6 * dark.shape[1])[0]
+    column_groups = np.split(columns, np.where(np.diff(columns) > 1)[0] + 1)
+    row_groups = np.split(rows, np.where(np.diff(rows) > 1)[0] + 1)
+    right = column_groups[-1][-1]
+    top = row_groups[0][0]
+    roi = dark[top + 5:top + 350, right - 800:right - 5]
+    ys, xs = np.where(roi)
+    if not len(xs):
+        raise AssertionError("右上区域未找到图例文字")
+    text_right = right - 800 + xs.max()
+    text_top = top + 5 + ys.min()
+    right_gap = right - 5 - text_right
+    top_gap = text_top - (top + 5)
+    overflow = int(np.any(rgb[top + 5:top + 350, right + 3:] != 255))
+    return right_gap, top_gap, overflow
+
+
 class DefaultRenderTests(unittest.TestCase):
     def test_dense_uncarded_default_path_renders_with_skips(self):
         matlab_bin = os.environ.get("MATLAB_BIN") or shutil.which("matlab")
@@ -92,6 +115,28 @@ class DefaultRenderTests(unittest.TestCase):
             self.assertIn("XTICK=[20 30 40]", box_proc.stdout)
             print("默认密集峰回归: 成功 %s, 跳过 %s, 顶部刻度=%d, 主/次刻度=%d/%d px, Box=off"
                   % (match.groups() + (top_ticks, major_median, minor_median)))
+
+    def test_legend_is_anchored_to_axes_with_maximum_card_labels(self):
+        matlab_bin = os.environ.get("MATLAB_BIN") or shutil.which("matlab")
+        if not matlab_bin:
+            self.skipTest("MATLAB_BIN 未设置，PATH 中也没有 matlab")
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            out = Path(tmp) / "out"
+            proc = subprocess.run(
+                [sys.executable, str(root / "xrd_plot.py"),
+                 str(root / "examples" / "demo.txt"), "--backend", "matlab",
+                 "--cards", "Demo", "--smooth", "15", "--legend-cards",
+                 "--outdir", str(out), "--matlab-bin", matlab_bin],
+                cwd=root, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            right_gap, top_gap, overflow = measure_legend(out / "demo.tif")
+            self.assertTrue(70 <= right_gap <= 110, right_gap)
+            self.assertTrue(140 <= top_gap <= 180, top_gap)
+            self.assertEqual(overflow, 0)
+            print("图例像素回归: 右距=%d px, 上距=%d px, 越框=%d"
+                  % (right_gap, top_gap, overflow))
 
     def test_demo_card_sticks_have_no_internal_black_gaps(self):
         matlab_bin = os.environ.get("MATLAB_BIN") or shutil.which("matlab")

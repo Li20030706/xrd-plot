@@ -58,7 +58,7 @@ function result = xrd_matlab_draw(spec, force)
         end
     end
 
-    % 样品层在上层，必须透明才能透出底层卡片棒；底部刻度朝外，顶部不画刻度。
+    % 样品层在上层，必须透明才能透出底层卡片棒；方框轴刻度朝内。
     ax = axes(fig, 'Units', 'normalized', 'Position', ax_pos, ...
         'Color', 'none', 'HandleVisibility', 'on');
     hold(ax, 'on');
@@ -114,14 +114,21 @@ function result = xrd_matlab_draw(spec, force)
     lgd = legend(ax, legend_lines, legend_names, 'Location', 'northeast', ...
         'Interpreter', 'none', 'FontName', font_name, 'FontSize', font_size, ...
         'Box', 'off', 'EdgeColor', 'none', 'TextColor', '0 0 0');
-    lgd.Units = 'normalized';
+    lgd.Units = 'normalized';  % legend Position 相对整张 figure
+    drawnow;  % 先取得字体渲染后的真实图例宽度
     old_pos = lgd.Position;
-    pad_x = style.legend_pad_r / 600 / ax_w_in;
-    pad_y = style.legend_pad_t / 600 / ax_h_in;
-    lgd.Position = [1 - pad_x - old_pos(3), 1 - pad_y - old_pos(4), ...
+    ax_r = ax.Position(1) + ax.Position(3);
+    ax_t = ax.Position(2) + ax.Position(4);
+    % MATLAB legend 外框还有约 13.5/19 px 内边距；补偿后文字实际距离等于常量值。
+    pad_x = (style.legend_pad_r - 27) / 600 / page_w;
+    pad_y = (style.legend_pad_t - 38) / 600 / page_h;
+    lgd.Position = [ax_r - pad_x - old_pos(3), ax_t - pad_y - old_pos(4), ...
                     old_pos(3), old_pos(4)];
 
     drawnow;
+    align_legend_pixels(fig, lgd, ax_pos, page_w, page_h, style.dpi, ...
+        style.legend_pad_r / 600 * style.dpi, ...
+        style.legend_pad_t / 600 * style.dpi);
     % 旋转标题按实际渲染宽度校正，使其右边缘距左轴 98 设备单位。
     ytitle.Units = 'normalized';
     ytitle_extent = ytitle.Extent;
@@ -566,6 +573,47 @@ function groups = index_groups(indices)
     starts = [1 find(diff(indices) > 1) + 1];
     ends = [find(diff(indices) > 1) numel(indices)];
     groups = [indices(starts)' indices(ends)'];
+end
+
+function align_legend_pixels(fig, lgd, ax_pos, page_w, page_h, dpi, target_r, target_t)
+%ALIGN_LEGEND_PIXELS 用 300 dpi 像素反馈把图例文字对齐到目标间距。
+    [~, probe_base] = fileparts(tempname);
+    probe = ['.' probe_base '.png'];
+    for iteration = 1:2
+        exportgraphics(fig, probe, 'Resolution', dpi, ...
+            'ContentType', 'auto', 'BackgroundColor', 'white');
+        pad_to_page(probe, ax_pos, page_w, page_h, dpi, false);
+        image = imread(probe);
+        dark = rgb2gray(image) < 100;
+        h = size(dark, 1);
+        w = size(dark, 2);
+        columns = find(sum(dark, 1) > 0.6 * h);
+        rows = find(sum(dark, 2) > 0.6 * w);
+        column_groups = index_groups(columns);
+        row_groups = index_groups(rows);
+        if isempty(column_groups) || isempty(row_groups)
+            error('XRD:FrameNotFound', '图例对齐时无法定位坐标框');
+        end
+        right = column_groups(end, 2);
+        top = row_groups(1, 1);
+        roi = dark(top + 6:top + 350, right - 800:right - 5);
+        [ys, xs] = find(roi);
+        if isempty(xs)
+            error('XRD:LegendNotFound', '图例对齐时未找到图例文字');
+        end
+        text_right = right - 800 + max(xs);
+        text_top = top + 6 + min(ys);
+        gap_r = right - 5 - text_right;
+        gap_t = text_top - (top + 5);
+        fprintf('LEGEND_ALIGN right_gap=%.1f top_gap=%.1f\n', gap_r, gap_t);
+        if abs(gap_r - target_r) <= 1 && abs(gap_t - target_t) <= 1
+            break
+        end
+        lgd.Position(1) = lgd.Position(1) + (gap_r - target_r) / (page_w * dpi);
+        lgd.Position(2) = lgd.Position(2) + (gap_t - target_t) / (page_h * dpi);
+        drawnow;
+    end
+    delete(probe);
 end
 
 function update_fixed_xticks(ax, ~)
