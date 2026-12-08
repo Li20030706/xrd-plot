@@ -58,29 +58,36 @@ function result = xrd_matlab_draw(spec, force)
         end
     end
 
-    % 样品层在上层，必须透明才能透出底层卡片棒；方框轴刻度朝内。
+    % 样品层在上层，必须透明才能透出底层卡片棒；底部刻度朝外，顶部不画刻度。
     ax = axes(fig, 'Units', 'normalized', 'Position', ax_pos, ...
         'Color', 'none', 'HandleVisibility', 'on');
     hold(ax, 'on');
-    box(ax, 'on');
     set(ax, 'FontName', font_name, 'FontSize', font_size, ...
         'TickLabelInterpreter', 'tex', 'YDir', 'normal', 'YTick', [], ...
-        'XMinorTick', 'off', 'TickDir', 'in', 'LineWidth', 1);
+        'XMinorTick', 'on', 'TickDir', 'out', 'LineWidth', 1);
     xlim(ax, spec.xlim);
     ylim(ax, spec.ylim);
-    major = ceil(spec.xlim(1) / 10) * 10:10:floor(spec.xlim(2) / 10) * 10;
-    ax.XTick = major;
     sample_line = plot(ax, spec.sample_x, spec.sample_y, ...
         'Color', sample_color, 'LineWidth', style.sample_w / 500, ...
         'Clipping', 'on', 'Tag', 'sample');
-    minor = ceil(spec.xlim(1) / 5) * 5:5:floor(spec.xlim(2) / 5) * 5;
-    minor = setdiff(minor, major);
-    for k = 1:numel(minor)
-        line(ax, [minor(k) minor(k)], [0 0.012], 'Color', [0 0 0], ...
-            'LineWidth', 0.5, 'Clipping', 'off', 'Tag', 'xrd_minor_tick');
-    end
+    major = ceil(spec.xlim(1) / 10) * 10:10:floor(spec.xlim(2) / 10) * 10;
+    ax.XTick = major;
+    minor = setdiff(5:5:floor(spec.xlim(2) / 5) * 5, major);
+    ax.XAxis.MinorTickValues = minor;
+    % 固定 10°/5° 网格；XLim 改变时仍按固定网格重算，不退化成 5° 主刻度。
+    addlistener(ax, 'XLim', 'PostSet', @(~, ~) update_fixed_xticks(ax));
+    ax.CreateFcn = @(src, ~) addlistener(src, 'XLim', 'PostSet', ...
+        @(~, ~) update_fixed_xticks(src));
+    ax.TickLength = [0.014 0.030];  % 300 dpi 实测主刻度约 30 px、次刻度约 14 px
     xlabel(ax, '2\theta (degree)', 'FontName', font_name, ...
         'FontSize', font_size, 'Color', '0 0 0');
+    % plot/xlabel 可能重置 Box；在所有原生轴对象之后关闭，保留底部刻度、去掉顶部镜像刻度。
+    box(ax, 'off');
+    frame = annotation(fig, 'rectangle', ax_pos, ...
+        'EdgeColor', [0 0 0], 'FaceColor', 'none', 'LineWidth', 1);
+    frame.Tag = 'frame_box';
+    fprintf('AXES_BOX=%s TICKLEN=%s TICKDIR=%s\n', ...
+        ax.Box, mat2str(ax.TickLength), ax.TickDir);
 
     % linkaxes 只链 X，卡片 Y 保持独立；平移/缩放时两层仍同步。
     linkaxes([ax card_ax], 'x');
@@ -544,7 +551,9 @@ function origin = locate_canvas_origin(indices, target_a, target_b, image_size)
     candidates = [target_a - groups(1, 1) + 1, target_b - groups(1, 2) + 1];
     valid = candidates >= 0 & candidates + image_size <= max(target_a, target_b) + image_size;
     if ~any(valid)
-        error('XRD:FrameNotFound', '无法根据单侧框线定位画布');
+        error('XRD:FrameNotFound', ...
+            '无法根据单侧框线定位画布: indices=%s target=%d,%d image=%d candidates=%s', ...
+            mat2str(indices), target_a, target_b, image_size, mat2str(candidates));
     end
     origin = min(candidates(valid));
 end
@@ -557,6 +566,12 @@ function groups = index_groups(indices)
     starts = [1 find(diff(indices) > 1) + 1];
     ends = [find(diff(indices) > 1) numel(indices)];
     groups = [indices(starts)' indices(ends)'];
+end
+
+function update_fixed_xticks(ax, ~)
+    major = ceil(ax.XLim(1) / 10) * 10:10:floor(ax.XLim(2) / 10) * 10;
+    ax.XTick = major;
+    ax.XAxis.MinorTickValues = setdiff(5:5:floor(ax.XLim(2) / 5) * 5, major);
 end
 
 function close_restore(fig, old_pwd)
